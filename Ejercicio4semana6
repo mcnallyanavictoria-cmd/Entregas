@@ -1,0 +1,191 @@
+# ==========================================================================
+# Pipeline de Preprocesamiento: Transformación + Codificación + PCA
+# Dataset: E-commerce Customer and Order Insights (estructura simulada)
+# ==========================================================================
+#
+# NOTA IMPORTANTE:
+# Este script usa un dataset SIMULADO con la misma estructura (numéricas +
+# categóricas)
+
+import numpy as np
+import pandas as pd
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.decomposition import PCA
+import matplotlib.pyplot as plt
+import os
+
+np.random.seed(42)
+
+# ==========================================================================
+# 1. CARGA DE DATOS (simulado, estructura tipo e-commerce)
+# ==========================================================================
+N = 1200
+
+customer_age = np.random.randint(18, 70, size=N)
+account_age_days = np.round(np.random.exponential(scale=400, size=N), 0)
+total_orders = np.random.poisson(lam=6, size=N) + 1
+total_spent = np.round(np.random.lognormal(mean=5.5, sigma=1.0, size=N), 2)
+avg_order_value = np.round(total_spent / total_orders, 2)
+items_per_order = np.round(np.random.gamma(shape=2.0, scale=1.5, size=N), 1)
+discount_used_pct = np.round(np.random.beta(2, 5, size=N) * 100, 1)
+delivery_time_days = np.clip(np.round(np.random.normal(4, 1.5, size=N)), 1, 15)
+review_score = np.clip(np.random.normal(4.0, 0.9, size=N), 1, 5)
+
+gender = np.random.choice(['Female', 'Male', 'Other'], size=N, p=[0.49, 0.49, 0.02])
+region = np.random.choice(['North', 'South', 'East', 'West', 'Central'],
+                           size=N, p=[0.22, 0.23, 0.2, 0.2, 0.15])
+payment_method = np.random.choice(['Credit Card', 'Debit Card', 'UPI', 'Cash on Delivery'],
+                                   size=N, p=[0.4, 0.25, 0.2, 0.15])
+product_category = np.random.choice(['Electronics', 'Fashion', 'Home & Kitchen',
+                                      'Beauty', 'Sports', 'Groceries'], size=N)
+customer_segment = np.random.choice(['New', 'Regular', 'VIP'], size=N, p=[0.35, 0.45, 0.2])
+
+# variable objetivo de ejemplo (no la usamos en el preprocesamiento, solo referencia)
+churn_prob = 0.1 + (account_age_days < 60).astype(float) * 0.2 + \
+             (review_score < 3).astype(float) * 0.15
+churn = (np.random.rand(N) < np.clip(churn_prob, 0, 0.85)).astype(int)
+
+df = pd.DataFrame({
+    'customer_age': customer_age,
+    'account_age_days': account_age_days,
+    'total_orders': total_orders,
+    'total_spent': total_spent,
+    'avg_order_value': avg_order_value,
+    'items_per_order': items_per_order,
+    'discount_used_pct': discount_used_pct,
+    'delivery_time_days': delivery_time_days,
+    'review_score': review_score,
+    'gender': gender,
+    'region': region,
+    'payment_method': payment_method,
+    'product_category': product_category,
+    'customer_segment': customer_segment,
+    'churn': churn
+})
+
+# Inyectamos algunos valores faltantes para que el imputer tenga sentido
+for col in ['total_spent', 'review_score', 'delivery_time_days']:
+    idx = np.random.choice(df.index, size=int(N * 0.03), replace=False)
+    df.loc[idx, col] = np.nan
+for col in ['region', 'payment_method']:
+    idx = np.random.choice(df.index, size=int(N * 0.02), replace=False)
+    df.loc[idx, col] = np.nan
+
+print("Dataset simulado — primeras filas:")
+print(df.head())
+print(f"\nDimensiones del dataset: {df.shape}")
+print(f"\nValores nulos por columna:\n{df.isnull().sum()}")
+
+# ==========================================================================
+# 2. SEPARACIÓN POR TIPO DE VARIABLE
+# ==========================================================================
+num_cols = ['customer_age', 'account_age_days', 'total_orders', 'total_spent',
+            'avg_order_value', 'items_per_order', 'discount_used_pct',
+            'delivery_time_days', 'review_score']
+cat_cols = ['gender', 'region', 'payment_method', 'product_category', 'customer_segment']
+
+X = df.drop(columns=['churn'])
+y = df['churn']
+
+# ==========================================================================
+# 3. PIPELINE NUMÉRICO: Imputación (mediana) -> Escalado -> PCA
+# ==========================================================================
+num_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='median')),
+    ('scaler', StandardScaler()),
+    ('pca', PCA(n_components=0.95, random_state=42))
+])
+
+# ==========================================================================
+# 4. PIPELINE CATEGÓRICO: Imputación (más frecuente) -> One-Hot Encoding
+# ==========================================================================
+def make_ohe():
+    try:
+        return OneHotEncoder(sparse_output=False, handle_unknown='ignore')
+    except TypeError:
+        return OneHotEncoder(sparse=False, handle_unknown='ignore')
+
+cat_pipeline = Pipeline([
+    ('imputer', SimpleImputer(strategy='most_frequent')),
+    ('ohe', make_ohe())
+])
+
+# ==========================================================================
+# 5. COLUMNTRANSFORMER: combina ambos pipelines
+# ==========================================================================
+preprocessor = ColumnTransformer([
+    ('num', num_pipeline, num_cols),
+    ('cat', cat_pipeline, cat_cols)
+], sparse_threshold=0)
+
+full_pipeline = Pipeline([
+    ('preproc', preprocessor)
+])
+
+# ==========================================================================
+# 6. AJUSTE Y TRANSFORMACIÓN
+# ==========================================================================
+X_trans = full_pipeline.fit_transform(X)
+print(f"\nForma del array transformado: {X_trans.shape}")
+
+# ==========================================================================
+# 7. ANÁLISIS DE VARIANZA EXPLICADA POR PCA
+# ==========================================================================
+pca = full_pipeline.named_steps['preproc'].named_transformers_['num'].named_steps['pca']
+expl_var = pca.explained_variance_ratio_
+cumvar = np.cumsum(expl_var)
+
+print(f"\nN° de componentes PCA retenidos (95% varianza): {pca.n_components_}")
+print("Varianza explicada por componente:")
+print(np.round(expl_var, 4))
+print("\nVarianza acumulada:")
+print(np.round(cumvar, 4))
+
+# ==========================================================================
+# 8. NOMBRES DE COLUMNAS FINALES Y DATAFRAME TRANSFORMADO
+# ==========================================================================
+pc_names = [f'PC{i+1}' for i in range(pca.n_components_)]
+ohe = full_pipeline.named_steps['preproc'].named_transformers_['cat'].named_steps['ohe']
+try:
+    ohe_feature_names = list(ohe.get_feature_names_out(cat_cols))
+except Exception:
+    ohe_feature_names = list(ohe.get_feature_names(cat_cols))
+
+feature_names = pc_names + ohe_feature_names
+df_trans = pd.DataFrame(X_trans, columns=feature_names)
+
+print("\nPrimeras filas del dataset transformado (PCs + OHE):")
+print(df_trans.head())
+
+# Creamos el directorio si no existe
+os.makedirs('/home/claude/pipeline_ejercicio', exist_ok=True)
+
+# Guardamos el dataset final transformado
+df_trans.to_csv('/home/claude/pipeline_ejercicio/dataset_transformado.csv', index=False)
+
+# ==========================================================================
+# 9. GRÁFICO: VARIANZA ACUMULADA
+# ==========================================================================
+plt.figure(figsize=(8, 4))
+plt.plot(np.arange(1, len(expl_var) + 1), cumvar, marker='o', color='#2E86AB')
+plt.xlabel('Número de componentes principales')
+plt.ylabel('Varianza acumulada explicada')
+plt.title('PCA: Varianza acumulada vs número de componentes')
+plt.grid(alpha=0.3)
+plt.axhline(0.95, linestyle='--', color='red', alpha=0.7, label='Umbral 95%')
+plt.legend()
+plt.tight_layout()
+plt.savefig('/home/claude/pipeline_ejercicio/varianza_pca.png', dpi=120)
+plt.close()
+
+print("\n--- Resumen de decisiones ---")
+print("- Imputación numérica: mediana (robusta a outliers).")
+print("- Escalado: StandardScaler (media 0, desviación estándar 1).")
+print("- PCA: retiene 95% de la varianza total sobre variables numéricas escaladas.")
+print("- Imputación categórica: valor más frecuente.")
+print("- Codificación categórica: OneHotEncoder con handle_unknown='ignore'.")
+print("- Todo encapsulado en un Pipeline + ColumnTransformer para reproducibilidad")
+print("  y para evitar data leakage.")
